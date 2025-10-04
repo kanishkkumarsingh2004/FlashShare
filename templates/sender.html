@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.socket.io/4.7.1/socket.io.min.js"></script>
+<style>
+  /* 1. Custom Font for Professionalism */
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+  body {
+    font-family: 'Inter', sans-serif;
+  }
+  
+  /* 2. Custom Styling for File Input (to make it look less browser-default) */
+  #fileInput {
+    color: transparent; /* Hide the default text */
+  }
+
+  /* Styling the custom button that will overlay the file input */
+  .file-input-container {
+      position: relative;
+      display: inline-block;
+  }
+  .file-input-container input[type="file"] {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      cursor: pointer;
+  }
+  .file-input-label {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.75rem 1.5rem; /* px-6 py-3 */
+      border-radius: 0.5rem; /* rounded-lg */
+      font-weight: 600; /* font-semibold */
+      transition: all 0.2s ease-in-out;
+  }
+
+  /* 3. Drag and Drop Zone Styles */
+  #dropZone.drag-over {
+      border-color: #3b82f6; /* Tailwind blue-500 */
+      background-color: #1f2937; /* Tailwind gray-800 */
+      box-shadow: 0 0 0 3px #3b82f6;
+  }
+
+  /* 4. Load-in Animation */
+  .fade-in-down {
+    opacity: 0;
+    transform: translateY(-20px);
+    animation: fadeInDown 0.5s ease-out forwards;
+  }
+  @keyframes fadeInDown {
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+</style>
+<title>FileShare Sender</title>
+</head>
+<body class="bg-gray-900 text-white min-h-screen p-4 sm:p-8">
+
+  <div class="max-w-3xl mx-auto py-10 fade-in-down">
+    <h1 class="text-4xl font-extrabold mb-8 border-b border-gray-700 pb-4 tracking-tight">
+        File Sender 📤
+    </h1>
+
+    <div class="bg-gray-800 p-6 rounded-xl shadow-xl mb-8 border border-gray-700">
+        <p class="text-lg text-gray-400 mb-2">
+            Share this code with the recipient:
+        </p>
+        <div class="flex items-center justify-between">
+            <span id="shareCode" class="text-4xl font-mono font-bold tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-400">
+                {{ code }}
+            </span>
+            <button id="copyBtn" class="bg-gray-700 text-gray-300 px-4 py-2 rounded-lg hover:bg-gray-600 transition duration-200">
+                📋 Copy Code
+            </button>
+        </div>
+    </div>
+
+    <div class="bg-gray-800 p-6 rounded-xl shadow-xl mb-10 border border-gray-700">
+        <h2 class="text-2xl font-semibold mb-4 text-blue-400">1. Select Files</h2>
+        
+        <div id="dropZone" class="border-2 border-dashed border-gray-600 p-6 rounded-lg text-center transition duration-300">
+            <p class="text-gray-400 text-lg mb-4">
+                Drag and drop files here, or
+            </p>
+            
+            <div class="flex flex-col sm:flex-row items-center space-y-4 sm:space-y-0 sm:space-x-4 justify-center">
+                <div class="file-input-container w-full sm:w-auto">
+                    <input type="file" id="fileInput" multiple accept="*"/>
+                    <label for="fileInput" id="fileInputLabel" class="file-input-label bg-gray-700 text-gray-300 hover:bg-gray-600 border border-gray-600 hover:border-gray-500">
+                        📂 Choose Files...
+                    </label>
+                </div>
+                
+                <button id="uploadBtn" class="w-full sm:w-auto bg-green-600 text-white font-semibold px-6 py-3 rounded-lg hover:bg-green-500 transition duration-300 ease-in-out transform hover:scale-[1.02] active:scale-100 shadow-md shadow-green-600/50">
+                    🚀 Start Upload
+                </button>
+            </div>
+        </div>
+        
+        <div id="fileListDisplay" class="mt-4 p-3 bg-gray-700 rounded-lg space-y-2 border border-gray-600">
+             <p id="fileCount" class="text-sm text-gray-400 font-medium">No files selected.</p>
+        </div>
+    </div>
+
+    <div class="bg-gray-800 p-6 rounded-xl shadow-xl border border-gray-700">
+        <h2 class="text-2xl font-semibold mb-4 text-cyan-400">2. Connection Requests</h2>
+        <ul id="requests" class="space-y-3">
+            <li id="no-requests" class="text-gray-500 italic">Awaiting connection requests...</li>
+        </ul>
+    </div>
+
+  </div>
+
+<script>
+const socket = io();
+const code = "{{ code }}"; 
+const requestsUl = document.getElementById('requests');
+const fileInput = document.getElementById('fileInput');
+const fileCount = document.getElementById('fileCount');
+const uploadBtn = document.getElementById('uploadBtn');
+const copyBtn = document.getElementById('copyBtn'); 
+const dropZone = document.getElementById('dropZone'); 
+const fileListDisplay = document.getElementById('fileListDisplay'); 
+
+// Store the currently selected files in an array, easier to manipulate than FileList
+let currentFilesArray = []; 
+
+// --- Initialization ---
+socket.emit('join', {code});
+updateFileCount(); // Initial check
+
+// --- File Handling Functions ---
+
+/**
+ * Creates a new FileList from the currentFilesArray and updates the input.
+ * This is necessary because FileList is read-only.
+ */
+function updateFileInput() {
+    const dataTransfer = new DataTransfer();
+    currentFilesArray.forEach(file => dataTransfer.items.add(file));
+    fileInput.files = dataTransfer.files;
+    updateFileCount();
+}
+
+/**
+ * Updates the UI with the current file count and list.
+ */
+function updateFileCount() {
+    const count = currentFilesArray.length;
+    
+    // Update count message
+    if (count > 0) {
+        fileCount.textContent = `Total Files: ${count}`;
+        fileCount.classList.remove('text-gray-500');
+        fileCount.classList.add('text-gray-300');
+        uploadBtn.disabled = false;
+        uploadBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+    } else {
+        fileCount.textContent = 'No files selected.';
+        fileCount.classList.remove('text-gray-300');
+        fileCount.classList.add('text-gray-500');
+        uploadBtn.disabled = true;
+        uploadBtn.classList.add('opacity-50', 'cursor-not-allowed');
+    }
+
+    // Update File List Display
+    fileListDisplay.innerHTML = '';
+    fileListDisplay.appendChild(fileCount); // Keep the count message at the top
+
+    currentFilesArray.forEach((file, index) => {
+        const li = document.createElement('div');
+        // Data index is crucial for the remove button
+        li.classList.add('flex', 'justify-between', 'items-center', 'p-2', 'bg-gray-800', 'rounded-md', 'text-sm');
+        li.innerHTML = `
+            <span class="truncate pr-4">${file.name}</span>
+            <button 
+                data-index="${index}" 
+                class="remove-file-btn bg-red-600 text-white w-6 h-6 rounded-full hover:bg-red-500 transition duration-150 leading-none"
+            >
+                &times;
+            </button>
+        `;
+        fileListDisplay.appendChild(li);
+    });
+}
+
+/**
+ * Handles adding files from either file input (click) or drag-and-drop.
+ */
+function handleNewFiles(newFilesList) {
+    const newFilesArray = Array.from(newFilesList);
+    
+    let combinedArray = [...currentFilesArray, ...newFilesArray];
+    
+    // Deduplicate files by name (simple deduplication: last file wins)
+    const uniqueFilesMap = new Map();
+    combinedArray.forEach(file => {
+        uniqueFilesMap.set(file.name, file);
+    });
+    currentFilesArray = Array.from(uniqueFilesMap.values());
+
+    // Clear the visual file input value so the same file can be selected again
+    fileInput.value = '';
+
+    updateFileInput();
+}
+
+
+/**
+ * Removes a file by its index from the list.
+ */
+function removeFile(index) {
+    currentFilesArray.splice(index, 1);
+    updateFileInput();
+}
+
+
+// --- Drag and Drop Logic ---
+
+['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+    dropZone.addEventListener(eventName, preventDefaults, false);
+    document.body.addEventListener(eventName, preventDefaults, false); 
+});
+
+function preventDefaults (e) {
+    e.preventDefault();
+    e.stopPropagation();
+}
+
+['dragenter', 'dragover'].forEach(eventName => {
+    dropZone.addEventListener(eventName, () => dropZone.classList.add('drag-over'), false);
+});
+
+['dragleave', 'drop'].forEach(eventName => {
+    dropZone.addEventListener(eventName, () => dropZone.classList.remove('drag-over'), false);
+});
+
+dropZone.addEventListener('drop', (e) => handleNewFiles(e.dataTransfer.files), false);
+
+
+// --- Copy Button Function (Clipboard Fallback) ---
+
+async function copyCodeToClipboard() {
+    const codeToCopy = code; 
+    const originalText = copyBtn.textContent;
+    const originalClasses = copyBtn.className;
+
+    let copied = false;
+    
+    try {
+        await navigator.clipboard.writeText(codeToCopy);
+        copied = true;
+    } catch (err) {
+        const tempInput = document.createElement('textarea');
+        tempInput.value = codeToCopy;
+        tempInput.style.position = 'fixed';
+        tempInput.style.left = '-9999px';
+        document.body.appendChild(tempInput);
+        
+        tempInput.focus();
+        tempInput.select();
+        
+        try {
+            document.execCommand('copy');
+            copied = true;
+        } catch (execErr) {
+            console.error('Copy failed with both methods:', execErr);
+        } finally {
+            document.body.removeChild(tempInput);
+        }
+    }
+
+    if (copied) {
+        copyBtn.textContent = 'Copied!';
+        copyBtn.className = 'bg-green-600 text-white px-4 py-2 rounded-lg transition duration-200';
+    } else {
+         alert('Could not automatically copy code. Please manually select and copy: ' + codeToCopy);
+    }
+
+    setTimeout(() => {
+        copyBtn.textContent = originalText;
+        copyBtn.className = originalClasses;
+    }, 1500);
+}
+
+
+function approve(username, buttonElement){
+    buttonElement.textContent = 'Approved!';
+    buttonElement.disabled = true;
+    buttonElement.classList.remove('bg-green-600', 'hover:bg-green-500');
+    buttonElement.classList.add('bg-gray-500', 'cursor-default');
+
+    socket.emit('approve_request', {code, username});
+}
+
+// --- Event Listeners ---
+
+copyBtn.addEventListener('click', copyCodeToClipboard);
+
+// Handle standard file input selection (click on "Choose Files...")
+fileInput.addEventListener('change', () => handleNewFiles(fileInput.files)); 
+
+// Listener for the remove button (using event delegation)
+fileListDisplay.addEventListener('click', (e) => {
+    if (e.target.classList.contains('remove-file-btn')) {
+        const index = e.target.getAttribute('data-index');
+        removeFile(parseInt(index));
+    }
+});
+
+
+// --- CORRECTED UPLOAD LOGIC ---
+uploadBtn.onclick = () => {
+    // 1. Initial State Change
+    uploadBtn.textContent = 'Uploading...';
+    uploadBtn.disabled = true;
+
+    const files = fileInput.files;
+    const formData = new FormData();
+    for (let f of files) formData.append('files', f);
+
+    fetch(`/upload/${code}`, {method: 'POST', body: formData})
+    .then(res => {
+        if (res.ok) {
+            alert('Files uploaded successfully!');
+            
+            // --- CLEAR FILES ONLY ON SUCCESS ---
+            currentFilesArray = [];
+            updateFileInput(); 
+            // ----------------------------------
+        } else {
+            // Server returned an error status (e.g., 400, 500)
+            alert('Upload failed (Server Error). Please try again.');
+        }
+        return res; // Pass the response to the finally block
+    })
+    .catch(err => {
+        // Handle network errors (e.g., server offline)
+        console.error(err);
+        alert('An error occurred during upload (Network Error).');
+        // Files are NOT cleared here because the upload failed.
+    })
+    .finally(() => {
+        // 2. Final State Reset
+        uploadBtn.textContent = '🚀 Start Upload';
+        
+        // Re-enable the button if files are still present 
+        if (currentFilesArray.length > 0) {
+             uploadBtn.disabled = false;
+        }
+    });
+};
+// -------------------------------
+
+
+// --- Socket Events ---
+socket.on('new_request', username => {
+    const placeholder = document.getElementById('no-requests');
+    if (placeholder) placeholder.remove();
+
+    const li = document.createElement('li');
+    li.classList.add('p-3', 'bg-gray-700', 'rounded-lg', 'flex', 'justify-between', 'items-center', 'animate-pulse');
+    li.innerHTML = `
+        <span class="text-gray-300 font-medium">${username} wants to connect.</span>
+        <button onclick="approve('${username}', this)" class="bg-green-600 px-4 py-1.5 rounded-lg text-white hover:bg-green-500 transition duration-200 shadow-md">
+            ✅ Approve
+        </button>
+    `;
+    requestsUl.prepend(li);
+    
+    setTimeout(() => li.classList.remove('animate-pulse'), 1000);
+});
+</script>
+</body>
+</html>
